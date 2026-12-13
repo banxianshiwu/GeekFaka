@@ -1,11 +1,23 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
+import { getClientIp, rateLimit } from "@/lib/security";
 
 export async function GET(
   req: Request,
   { params }: { params: { orderNo: string } }
 ) {
   const { orderNo } = params;
+
+  // 订单号形如 HT-<毫秒时间戳>-<0~999>，可枚举性很高，
+  // 必须限流，否则可以被暴力扫出来直接读取卡密。
+  const ip = getClientIp(req);
+  const rl = await rateLimit(`order:${ip}`, 30, 60);
+  if (!rl.allowed) {
+    return NextResponse.json(
+      { error: `请求过于频繁，请 ${rl.retryAfterSec} 秒后再试` },
+      { status: 429, headers: { "Retry-After": String(rl.retryAfterSec) } }
+    );
+  }
 
   try {
     const order = await prisma.order.findUnique({

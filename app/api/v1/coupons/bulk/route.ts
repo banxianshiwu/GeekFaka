@@ -1,13 +1,23 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
-
-const DEFAULT_API_KEY = "geekfaka_default_secret_key";
+import { safeEqual } from "@/lib/security";
 
 export async function POST(req: Request) {
-  const apiKey = req.headers.get("X-API-KEY");
-  const validApiKey = process.env.COUPON_API_KEY || DEFAULT_API_KEY;
+  // 不再使用任何硬编码默认密钥。
+  // 未配置 COUPON_API_KEY 时接口直接关闭，避免默认密钥被公开后
+  // 任何人都能批量生成 100% 折扣券。
+  const configuredKey = process.env.COUPON_API_KEY;
 
-  if (apiKey !== validApiKey) {
+  if (!configuredKey) {
+    return NextResponse.json(
+      { error: "Coupon API is not configured. Set COUPON_API_KEY environment variable." },
+      { status: 503 }
+    );
+  }
+
+  const apiKey = req.headers.get("X-API-KEY");
+
+  if (!safeEqual(apiKey, configuredKey)) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 

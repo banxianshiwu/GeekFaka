@@ -49,6 +49,18 @@ async function processNotification(data: any, req?: Request) {
             return; 
         }
 
+        // 校验支付金额与订单金额一致。
+        // 原实现只验签名不验金额，签名合法但金额被篡改/异常时仍会发货。
+        const paidAmount = Number(callbackData.raw?.money ?? data.money);
+        const expectedAmount = Number(order.totalAmount);
+        if (!Number.isFinite(paidAmount) || Math.abs(paidAmount - expectedAmount) > 0.01) {
+          log.error(
+            { paidAmount, expectedAmount, orderNo: order.orderNo },
+            "Payment amount mismatch, refusing to fulfil"
+          );
+          throw new Error("Payment amount mismatch");
+        }
+
         // Check for expiration (30 mins)
         const thirtyMinutesAgo = new Date(Date.now() - 30 * 60 * 1000);
         if (order.createdAt < thirtyMinutesAgo) {

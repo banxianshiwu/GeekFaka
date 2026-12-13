@@ -10,7 +10,11 @@ export default async function AdminLayout({
   children: React.ReactNode;
 }) {
   const isAuth = await isAuthenticated();
-  
+
+  if (!isAuth) {
+    redirect("/admin/login");
+  }
+
   return (
     <div className="flex h-screen flex-col md:flex-row bg-background dark text-foreground overflow-hidden">
       {/* Desktop Sidebar */}

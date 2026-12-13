@@ -101,32 +101,55 @@ export function OrderLookup() {
 
           {results.length > 0 && (
             <div className="max-h-[50vh] overflow-y-auto pr-2 space-y-3 custom-scrollbar">
-              {results.map((order) => (
-                <Link 
-                  key={order.orderNo} 
-                  href={`/orders/${order.orderNo}`}
-                  onClick={() => setOpen(false)}
-                  className="block group"
-                >
+              {results.filter((o) => o.masked).length > 0 && (
+                <p className="text-xs text-muted-foreground bg-muted/50 rounded-md px-3 py-2">
+                  通过联系方式查到 {results.filter((o) => o.masked).length} 笔订单。为保护卡密，订单号已隐藏 4 位，
+                  请用<b>完整订单号</b>查询才能查看内容（订单号在下单成功页和邮件里）。
+                </p>
+              )}
+              {results.map((order) => {
+                const inner = (
                   <div className="border rounded-lg p-3 hover:bg-accent/50 transition-colors flex items-center justify-between">
-                      <div className="space-y-2 flex-1 mr-4">
-                        <div className="font-bold text-sm leading-tight text-foreground/90">
-                          {order.product.name}
-                        </div>
-                        <div className="flex items-center gap-3 text-xs text-muted-foreground flex-wrap">
-                          {getStatusBadge(order.status)}
-                          <span className="flex items-center gap-1">
-                            <Calendar className="h-3 w-3" /> {formatDate(order.createdAt)}
-                          </span>
-                          <span className="font-mono font-medium text-foreground">
-                            ¥{Number(order.totalAmount).toFixed(2)}
-                          </span>
-                        </div>
+                    <div className="space-y-2 flex-1 mr-4">
+                      <div className="font-bold text-sm leading-tight text-foreground/90">
+                        {order.product.name}
                       </div>
+                      <div className="flex items-center gap-3 text-xs text-muted-foreground flex-wrap">
+                        {getStatusBadge(order.status)}
+                        <span className="flex items-center gap-1">
+                          <Calendar className="h-3 w-3" /> {formatDate(order.createdAt)}
+                        </span>
+                        <span className="font-mono font-medium text-foreground">
+                          ¥{Number(order.totalAmount).toFixed(2)}
+                        </span>
+                        <span className="font-mono text-muted-foreground">{order.orderNo}</span>
+                      </div>
+                    </div>
+                    {!order.masked && (
                       <ChevronRight className="h-4 w-4 text-muted-foreground group-hover:text-primary transition-colors flex-shrink-0" />
+                    )}
                   </div>
-                </Link>
-              ))}
+                )
+
+                if (order.masked) {
+                  return (
+                    <div key={`${order.orderNo}-${order.createdAt}`} className="opacity-80">
+                      {inner}
+                    </div>
+                  )
+                }
+
+                return (
+                  <Link
+                    key={order.orderNo}
+                    href={`/orders/${order.orderNo}`}
+                    onClick={() => setOpen(false)}
+                    className="block group"
+                  >
+                    {inner}
+                  </Link>
+                )
+              })}
             </div>
           )}
         </div>

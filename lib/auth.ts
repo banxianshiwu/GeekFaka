@@ -2,6 +2,7 @@ import { cookies } from "next/headers";
 import { prisma } from "@/lib/prisma";
 import { logger } from "@/lib/logger";
 import { SignJWT, jwtVerify } from "jose";
+import { safeEqual } from "@/lib/security";
 
 const COOKIE_NAME = process.env.COOKIE_NAME || "geekfaka_admin_session";
 const SESSION_DURATION = 60 * 60 * 24 * 30; // 30 Days
@@ -56,22 +57,31 @@ export async function login(password: string) {
 
   const validPassword = dbSetting?.value || process.env.ADMIN_PASSWORD;
 
-  if (password === validPassword) {
-    // Generate JWT - We remove internal expiration and rely on Cookie maxAge for session management.
-    // This is more robust against time synchronization issues.
-    const token = await new SignJWT({ role: "admin" })
-      .setProtectedHeader({ alg: "HS256" })
-      .setIssuedAt()
-      .sign(JWT_SECRET);
-
-    const cookieStore = cookies();
-    cookieStore.set(COOKIE_NAME, token, getCookieOptions());
-    log.info("Admin login successful");
-    return true;
+  // 关键：没配置任何密码时必须拒绝，否则 password 和 validPassword 同为
+  // undefined 会被判定相等，等于空密码即可登录。
+  if (!validPassword) {
+    log.error("Admin login rejected: no password configured (DB + ADMIN_PASSWORD both empty)");
+    return false;
   }
-  
-  log.warn("Admin login failed: Invalid password");
-  return false;
+
+  // 常量时间比较，避免计时侧信道猜密码
+  if (!safeEqual(password, validPassword)) {
+    log.warn("Admin login failed: Invalid password");
+    return false;
+  }
+
+  // JWT 自身带过期时间，不再只依赖 Cookie maxAge。
+  // Cookie 被复制到别处也无法在 30 天后继续使用。
+  const token = await new SignJWT({ role: "admin" })
+    .setProtectedHeader({ alg: "HS256" })
+    .setIssuedAt()
+    .setExpirationTime(`${SESSION_DURATION}s`)
+    .sign(JWT_SECRET);
+
+  const cookieStore = cookies();
+  cookieStore.set(COOKIE_NAME, token, getCookieOptions());
+  log.info("Admin login successful");
+  return true;
 }
 
 export async function logout() {
