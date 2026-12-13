@@ -23,9 +23,21 @@ export async function PATCH(
     if (action === "MARK_PAID") {
        if (order.status === "PAID") return NextResponse.json({ error: "Already paid" }, { status: 400 });
 
-       // Transactional manual fulfillment
+       // Transactional manual fulfillment with atomic checks
        await prisma.$transaction(async (tx) => {
-         
+         const claimedOrder = await tx.order.updateMany({
+           where: { id, status: { not: "PAID" } },
+           data: {
+             status: "PAID",
+             paidAt: new Date(),
+             paymentMethod: "manual"
+           }
+         });
+
+         if (claimedOrder.count === 0) {
+           throw new Error("Already paid");
+         }
+
          // Standard Stock Logic
          const licenses = await tx.license.findMany({
            where: { productId: order.productId, status: "AVAILABLE" },
@@ -38,20 +50,14 @@ export async function PATCH(
          }
 
          const licenseIds = licenses.map(l => l.id);
-         await tx.license.updateMany({
-           where: { id: { in: licenseIds } },
+         const updatedLicenses = await tx.license.updateMany({
+           where: { id: { in: licenseIds }, status: "AVAILABLE" },
            data: { status: "SOLD", orderId: order.id }
          });
 
-         // Update Order
-         await tx.order.update({
-           where: { id },
-           data: { 
-             status: "PAID", 
-             paidAt: new Date(),
-             paymentMethod: "manual"
-           }
-         });
+         if (updatedLicenses.count !== order.quantity) {
+           throw new Error("Concurrent stock conflict while fulfilling manually");
+         }
        });
 
        // Trigger email notification in background
