@@ -73,7 +73,7 @@ export default async function Home() {
       <Navbar />
 
       {/* Dynamic Announcement (Bar + Popup) */}
-      <Announcement content={announcement?.value} />
+      <Announcement content={announcement?.value ?? ""} />
 
       {/* Hero Section - Background Only */}
       <section className="relative overflow-hidden pt-10 pb-6">
