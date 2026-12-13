@@ -33,24 +33,25 @@ async function processNotification(data: any, req?: Request) {
     log.info({ callbackData }, "Signature verified");
 
     if (callbackData.status === "PAID") {
-       await prisma.$transaction(async (tx) => {
+      let fulfilled = false;
+
+      await prisma.$transaction(async (tx) => {
         const order = await tx.order.findUnique({
           where: { orderNo: callbackData.orderNo },
           include: { product: true }
         });
 
         if (!order) {
-            log.error("Order not found");
-            throw new Error("Order not found");
+          log.error("Order not found");
+          throw new Error("Order not found");
         }
-        
+
         if (order.status === "PAID") {
-            log.info("Order already paid, skipping idempotency check");
-            return; 
+          log.info("Order already paid, skipping idempotency check");
+          return;
         }
 
         // 校验支付金额与订单金额一致。
-        // 原实现只验签名不验金额，签名合法但金额被篡改/异常时仍会发货。
         const paidAmount = Number(callbackData.raw?.money ?? data.money);
         const expectedAmount = Number(order.totalAmount);
         if (!Number.isFinite(paidAmount) || Math.abs(paidAmount - expectedAmount) > 0.01) {
@@ -67,14 +68,35 @@ async function processNotification(data: any, req?: Request) {
           log.warn("Payment received for expired order");
           await tx.order.update({
             where: { id: order.id },
-            data: { status: "EXPIRED" }
+            data: { status: "EXPIRED", couponId: null }
           });
+          if (order.couponId) {
+            await tx.coupon.update({
+              where: { id: order.couponId },
+              data: { isUsed: false, usedAt: null }
+            });
+          }
+          return;
+        }
+
+        // 原子抢占订单状态，防止并发回调重复发货
+        const claimedOrder = await tx.order.updateMany({
+          where: { id: order.id, status: "PENDING" },
+          data: {
+            status: "PAID",
+            paymentMethod: "epay",
+            paidAt: new Date()
+          }
+        });
+
+        if (claimedOrder.count === 0) {
+          log.info("Order already processed by another request");
           return;
         }
 
         // --- Standard License Logic ---
         const licenses = await tx.license.findMany({
-          where: { 
+          where: {
             productId: order.productId,
             status: "AVAILABLE"
           },
@@ -87,29 +109,35 @@ async function processNotification(data: any, req?: Request) {
             needed: order.quantity,
             found: licenses.length
           }, "Insufficient stock for paid order");
-          // Important: in real world might need to alert admin or refund
-          return; 
+          throw new Error("Insufficient stock for paid order");
         }
 
         const licenseIds = licenses.map(l => l.id);
-        await tx.license.updateMany({
-          where: { id: { in: licenseIds } },
+        // 条件更新必须带 status: "AVAILABLE"，防止并发订单覆盖同一卡密
+        const updatedLicenses = await tx.license.updateMany({
+          where: {
+            id: { in: licenseIds },
+            status: "AVAILABLE"
+          },
           data: { status: "SOLD", orderId: order.id }
         });
 
-        await tx.order.update({
-          where: { id: order.id },
-          data: { 
-            status: "PAID",
-            paymentMethod: "epay",
-            paidAt: new Date()
-          }
-        });
+        if (updatedLicenses.count !== order.quantity) {
+          log.error({
+            needed: order.quantity,
+            locked: updatedLicenses.count
+          }, "Concurrent stock conflict while locking licenses");
+          throw new Error("Concurrent stock conflict");
+        }
+
+        fulfilled = true;
         log.info("Order successfully fulfilled");
       });
 
-      // Send Email Notification
-      sendOrderEmail(callbackData.orderNo).catch(e => log.error({ err: e }, "Email background task failed"));
+      // 仅在本次事务实际完成发货时发送邮件
+      if (fulfilled) {
+        sendOrderEmail(callbackData.orderNo).catch(e => log.error({ err: e }, "Email background task failed"));
+      }
     }
 
     return new NextResponse("success");

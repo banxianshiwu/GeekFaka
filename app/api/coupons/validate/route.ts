@@ -1,14 +1,24 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
+import { getClientIp, rateLimit } from "@/lib/security";
 
 export async function POST(req: Request) {
+  const ip = getClientIp(req);
+  const rl = await rateLimit(`coupon_validate:${ip}`, 20, 60);
+  if (!rl.allowed) {
+    return NextResponse.json(
+      { error: `请求过于频繁，请 ${rl.retryAfterSec} 秒后再试` },
+      { status: 429, headers: { "Retry-After": String(rl.retryAfterSec) } }
+    );
+  }
+
   try {
     const { code, productId } = await req.json();
 
     if (!code) return NextResponse.json({ error: "Missing code" }, { status: 400 });
 
     const coupon = await prisma.coupon.findUnique({
-      where: { code: code.trim().toUpperCase() }
+      where: { code: String(code).trim().toUpperCase() }
     });
 
     if (!coupon) {

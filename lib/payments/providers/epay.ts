@@ -2,24 +2,27 @@ import { PaymentAdapter, PaymentIntent, PaymentStatus, PaymentCallbackData } fro
 import crypto from "crypto";
 import { prisma } from "@/lib/prisma";
 import { logger } from "@/lib/logger";
+import { safeEqual } from "@/lib/security";
 
 const log = logger.child({ module: 'EPayProvider' });
+
+interface EpayConfig {
+  apiUrl: string;
+  pid: string;
+  key: string;
+  signType: "MD5" | "RSA";
+  publicKey: string;
+  privateKey: string;
+  isEnabled: boolean;
+  siteUrl: string;
+}
 
 export class EpayProvider implements PaymentAdapter {
   name = "epay";
 
-  private apiUrl: string = "";
-  private pid: string = "";
-  private key: string = "";
-  private signType: "MD5" | "RSA" = "MD5";
-  private publicKey: string = "";
-  private privateKey: string = "";
-  private isEnabled: boolean = false;
-  private siteUrl: string = "";
-
   constructor() {}
 
-  private async loadConfig() {
+  private async loadConfig(): Promise<EpayConfig> {
     try {
       const settings = await prisma.systemSetting.findMany({
         where: {
@@ -44,22 +47,24 @@ export class EpayProvider implements PaymentAdapter {
         return acc;
       }, {} as Record<string, string>);
 
-      this.isEnabled = config.epay_enabled === "true";
-      this.apiUrl = config.epay_api_url || "";
-      this.pid = config.epay_pid || "";
-      this.key = config.epay_key || "";
-      this.signType = (config.epay_sign_type as "MD5" | "RSA") || "MD5";
-      this.publicKey = config.epay_public_key || "";
-      this.privateKey = config.epay_private_key || "";
-      
-      let url = config.site_url || process.env.NEXT_PUBLIC_URL || "http://localhost:3000";
-      if (url.endsWith("/")) url = url.slice(0, -1);
-      this.siteUrl = url;
+      let siteUrl = config.site_url || process.env.NEXT_PUBLIC_URL || "http://localhost:3000";
+      if (siteUrl.endsWith("/")) siteUrl = siteUrl.slice(0, -1);
 
-      if (this.apiUrl && !this.apiUrl.endsWith("/")) {
-        this.apiUrl += "/";
+      let apiUrl = config.epay_api_url || "";
+      if (apiUrl && !apiUrl.endsWith("/")) {
+        apiUrl += "/";
       }
 
+      return {
+        isEnabled: config.epay_enabled === "true",
+        apiUrl,
+        pid: config.epay_pid || "",
+        key: config.epay_key || "",
+        signType: (config.epay_sign_type?.toUpperCase() === "RSA" ? "RSA" : "MD5"),
+        publicKey: config.epay_public_key || "",
+        privateKey: config.epay_private_key || "",
+        siteUrl,
+      };
     } catch (e) {
       log.error({ err: e }, "Failed to load payment config from DB");
       throw new Error("Payment configuration database error");
@@ -94,23 +99,25 @@ export class EpayProvider implements PaymentAdapter {
       .join("&");
   }
 
-  private signMD5(params: Record<string, string>): string {
+  private signMD5(params: Record<string, string>, key: string): string {
     const paramStr = this.getParamString(params);
-    const signStr = `${paramStr}${this.key}`;
+    const signStr = `${paramStr}${key}`;
     return crypto.createHash("md5").update(signStr).digest("hex");
   }
 
-  private signRSA(params: Record<string, string>): string {
+  private signRSA(params: Record<string, string>, privateKey: string): string {
     const paramStr = this.getParamString(params);
-    if (!this.privateKey) throw new Error("RSA Private Key is not configured");
-    const formattedKey = this.formatKey(this.privateKey, "PRIVATE");
+    if (!privateKey) throw new Error("RSA Private Key is not configured");
+    const formattedKey = this.formatKey(privateKey, "PRIVATE");
     const sign = crypto.createSign("RSA-SHA256");
     sign.update(paramStr);
     return sign.sign(formattedKey, "base64");
   }
 
-  private sign(params: Record<string, string>): string {
-    return this.signType === "RSA" ? this.signRSA(params) : this.signMD5(params);
+  private sign(params: Record<string, string>, config: EpayConfig): string {
+    return config.signType === "RSA"
+      ? this.signRSA(params, config.privateKey)
+      : this.signMD5(params, config.key);
   }
 
   async createPayment(
@@ -119,22 +126,22 @@ export class EpayProvider implements PaymentAdapter {
     description: string,
     options?: { channel?: string }
   ): Promise<PaymentIntent> {
-    await this.loadConfig();
+    const config = await this.loadConfig();
 
-    if (!this.isEnabled) {
+    if (!config.isEnabled) {
       throw new Error("易支付渠道目前已停用，请在后台开启");
     }
 
-    if (!this.apiUrl || !this.pid) {
+    if (!config.apiUrl || !config.pid) {
       throw new Error("易支付参数未配置，请在后台设置");
     }
 
     const type = options?.channel || "alipay"; 
-    const notifyUrl = `${this.siteUrl}/api/payments/epay/notify`;
-    const returnUrl = `${this.siteUrl}/orders/${orderNo}`;
+    const notifyUrl = `${config.siteUrl}/api/payments/epay/notify`;
+    const returnUrl = `${config.siteUrl}/orders/${orderNo}`;
 
     const params: Record<string, string> = {
-      pid: this.pid,
+      pid: config.pid,
       type: type,
       out_trade_no: orderNo,
       notify_url: notifyUrl,
@@ -142,14 +149,14 @@ export class EpayProvider implements PaymentAdapter {
       name: description,
       money: amount.toFixed(2),
       sitename: "GeekFaka",
-      sign_type: this.signType
+      sign_type: config.signType
     };
 
-    const signature = this.sign(params);
+    const signature = this.sign(params, config);
     const queryString = new URLSearchParams({ ...params, sign: signature }).toString();
-    const payUrl = `${this.apiUrl}submit.php?${queryString}`;
+    const payUrl = `${config.apiUrl}submit.php?${queryString}`;
 
-    log.info({ orderNo, amount, type, signType: this.signType }, "Payment URL generated");
+    log.info({ orderNo, amount, type, signType: config.signType }, "Payment URL generated");
 
     return {
       orderId: orderNo,
@@ -160,9 +167,9 @@ export class EpayProvider implements PaymentAdapter {
   }
 
   async verifyCallback(data: any, headers?: any): Promise<PaymentCallbackData> {
-    await this.loadConfig();
+    const config = await this.loadConfig();
     
-    if (!this.isEnabled) {
+    if (!config.isEnabled) {
         log.warn("Received callback but payment channel is disabled");
         throw new Error("Payment channel disabled");
     }
@@ -171,24 +178,31 @@ export class EpayProvider implements PaymentAdapter {
     
     if (!sign) throw new Error("Missing signature");
 
-    const incomingSignType = (sign_type || this.signType).toUpperCase();
+    // 校验商户号 pid 一致，防止跨商户伪造回调
+    if (!params.pid || String(params.pid) !== String(config.pid)) {
+      log.error({ receivedPid: params.pid }, "Callback PID mismatch");
+      throw new Error("Invalid PID from callback");
+    }
 
-    log.info({ incomingSignType, sign }, "Verifying callback signature");
+    // 强制使用后台配置的签名类型，禁止外部通过 sign_type 参数降级验签算法
+    const expectedSignType = config.signType;
 
-    if (incomingSignType === "RSA") {
-       if (!this.publicKey) throw new Error("RSA Public Key missing in settings");
-       const formattedKey = this.formatKey(this.publicKey, "PUBLIC");
+    log.info({ expectedSignType, incomingSignType: sign_type }, "Verifying callback signature");
+
+    if (expectedSignType === "RSA") {
+       if (!config.publicKey) throw new Error("RSA Public Key missing in settings");
+       const formattedKey = this.formatKey(config.publicKey, "PUBLIC");
        const verify = crypto.createVerify("RSA-SHA256");
        verify.update(this.getParamString(params as Record<string, string>));
-       if (!verify.verify(formattedKey, sign, "base64")) {
+       if (!verify.verify(formattedKey, String(sign), "base64")) {
          log.error("RSA Signature verification failed");
          throw new Error("Invalid RSA signature from callback");
        }
     } else {
-       if (!this.key) throw new Error("MD5 Key missing in settings");
-       const calculatedSign = this.signMD5(params as Record<string, string>);
-       if (calculatedSign !== sign) {
-         log.error({ calculated: calculatedSign, received: sign }, "MD5 Signature verification failed");
+       if (!config.key) throw new Error("MD5 Key missing in settings");
+       const calculatedSign = this.signMD5(params as Record<string, string>, config.key);
+       if (!safeEqual(calculatedSign.toLowerCase(), String(sign).toLowerCase())) {
+         log.error("MD5 Signature verification failed");
          throw new Error("Invalid MD5 signature from callback");
        }
     }
