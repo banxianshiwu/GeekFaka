@@ -2,17 +2,28 @@ import crypto from "crypto";
 import { prisma } from "@/lib/prisma";
 
 /**
- * 取真实客户端 IP。Vercel 会在 x-forwarded-for 里写入真实来源，
- * 最左边一项是客户端 IP。
+ * 取真实客户端 IP。
+ *
+ * 优先级：x-real-ip（Vercel 平台写入，客户端伪造会被覆盖）
+ *        > x-forwarded-for 第一项（兜底）
+ *
+ * 不能直接信任 x-forwarded-for 最左边一项：客户端可以自己带一个
+ * 伪造的 XFF，如果平台只是追加，最左项就是攻击者可控的，
+ * 每次换一个值就能绕过限流。
  */
 export function getClientIp(req: Request): string {
   const h = req.headers;
+
+  const real = h.get("x-real-ip")?.trim();
+  if (real) return real;
+
   const xff = h.get("x-forwarded-for");
   if (xff) {
     const first = xff.split(",")[0]?.trim();
     if (first) return first;
   }
-  return h.get("x-real-ip")?.trim() || "unknown";
+
+  return "unknown";
 }
 
 /**
