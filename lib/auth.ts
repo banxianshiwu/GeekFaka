@@ -8,13 +8,24 @@ const COOKIE_NAME = process.env.COOKIE_NAME || "geekfaka_admin_session";
 const SESSION_DURATION = 60 * 60 * 24 * 30; // 30 Days
 const log = logger.child({ module: 'Auth' });
 
-// Get secret from env or fallback
-const JWT_SECRET = new TextEncoder().encode(
-  process.env.JWT_SECRET || process.env.ADMIN_PASSWORD || "default-secret-please-change"
-);
+// 不再回退到硬编码默认密钥；优先用环境变量，其次数据库 admin_password，均为空时拒绝签发和验签
+async function getJwtSecret(): Promise<Uint8Array | null> {
+  const envSecret = process.env.JWT_SECRET || process.env.ADMIN_PASSWORD;
+  if (envSecret) return new TextEncoder().encode(envSecret);
+
+  const dbSetting = await prisma.systemSetting.findUnique({
+    where: { key: "admin_password" }
+  });
+  if (dbSetting?.value) return new TextEncoder().encode(dbSetting.value);
+
+  return null;
+}
 
 function getCookieOptions() {
-  const isSecure = process.env.ENABLE_SECURE_COOKIE === "true";
+  const isSecure =
+    process.env.ENABLE_SECURE_COOKIE !== undefined
+      ? process.env.ENABLE_SECURE_COOKIE === "true"
+      : process.env.NODE_ENV === "production";
   return { 
     httpOnly: true, 
     secure: isSecure, 
@@ -26,13 +37,19 @@ function getCookieOptions() {
 
 export async function isAuthenticated() {
   try {
+    const secret = await getJwtSecret();
+    if (!secret) {
+      log.error("Auth failed: no JWT_SECRET or admin password configured");
+      return false;
+    }
+
     const cookieStore = cookies();
     const session = cookieStore.get(COOKIE_NAME);
     
     if (!session?.value) return false;
 
     // Verify JWT with clock tolerance to handle slight server time drifts
-    const { payload } = await jwtVerify(session.value, JWT_SECRET, {
+    const { payload } = await jwtVerify(session.value, secret, {
       clockTolerance: "1m"
     });
     
@@ -70,13 +87,15 @@ export async function login(password: string) {
     return false;
   }
 
+  const secret = (await getJwtSecret()) || new TextEncoder().encode(validPassword);
+
   // JWT 自身带过期时间，不再只依赖 Cookie maxAge。
   // Cookie 被复制到别处也无法在 30 天后继续使用。
   const token = await new SignJWT({ role: "admin" })
     .setProtectedHeader({ alg: "HS256" })
     .setIssuedAt()
     .setExpirationTime(`${SESSION_DURATION}s`)
-    .sign(JWT_SECRET);
+    .sign(secret);
 
   const cookieStore = cookies();
   cookieStore.set(COOKIE_NAME, token, getCookieOptions());
