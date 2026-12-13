@@ -1,16 +1,17 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 
-export const dynamic = "force-dynamic";
+// 支付渠道配置几乎不变，缓存 30 秒，避免每次打开下单页都打一次数据库
+export const revalidate = 30;
 
 export async function GET() {
   // Fetch settings from DB
   const settings = await prisma.systemSetting.findMany({
     where: {
-      key: { in: ["epay_enabled", "epay_channels", "epay_fee"] } 
+      key: { in: ["epay_enabled", "epay_channels", "epay_fee"] }
     }
   });
-  
+
   const config = settings.reduce((acc, curr) => {
     acc[curr.key] = curr.value;
     return acc;
@@ -37,5 +38,9 @@ export async function GET() {
     }
   }
 
-  return NextResponse.json(channels);
+  return NextResponse.json(channels, {
+    headers: {
+      "Cache-Control": "public, s-maxage=30, stale-while-revalidate=300",
+    },
+  });
 }

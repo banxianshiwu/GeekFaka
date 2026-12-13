@@ -4,61 +4,74 @@ import { prisma } from "@/lib/prisma";
 import ReactMarkdown from "react-markdown";
 import { Announcement } from "@/components/announcement";
 
-export const dynamic = "force-dynamic";
+// 首页改为增量静态渲染：CDN 直接返回，最多 30 秒重新生成一次。
+// 原来的 force-dynamic 会让每个访客都现场触发 4 次跨区域数据库查询。
+export const revalidate = 30;
 
 export default async function Home() {
-  let categoriesData: any[] = [];
-  let contactInfo: any = null;
-  let announcement: any = null;
-  let articles: any[] = [];
+  // 4 个查询并行执行，避免串行等待 4 次跨太平洋往返
+  const [categoriesData, contactInfo, announcement, articles] = await Promise.all([
+    prisma.category
+      .findMany({
+        orderBy: { priority: "desc" },
+        include: {
+          products: {
+            where: { isActive: true },
+            include: {
+              _count: {
+                select: { licenses: { where: { status: "AVAILABLE" } } },
+              },
+            },
+          },
+        },
+      })
+      .catch((error) => {
+        console.warn("Failed to fetch categories (likely during build):", error);
+        return [] as any[];
+      }),
 
-  try {
-    categoriesData = await prisma.category.findMany({
-      orderBy: { priority: "desc" },
-      include: {
-        products: {
-          where: { isActive: true },
-          include: {
-            _count: {
-              select: { licenses: { where: { status: "AVAILABLE" } } }
-            }
-          }
-        }
-      }
-    });
+    prisma.systemSetting
+      .findUnique({ where: { key: "site_contact_info" } })
+      .catch((error) => {
+        console.warn("Failed to fetch contact info:", error);
+        return null;
+      }),
 
-    contactInfo = await prisma.systemSetting.findUnique({
-      where: { key: "site_contact_info" },
-    });
+    prisma.systemSetting
+      .findUnique({ where: { key: "site_announcement" } })
+      .catch((error) => {
+        console.warn("Failed to fetch announcement:", error);
+        return null;
+      }),
 
-    announcement = await prisma.systemSetting.findUnique({
-      where: { key: "site_announcement" },
-    });
+    prisma.article
+      .findMany({
+        where: { isVisible: true },
+        select: { title: true, slug: true },
+        orderBy: { createdAt: "desc" },
+      })
+      .catch((error) => {
+        console.warn("Failed to fetch articles:", error);
+        return [] as any[];
+      }),
+  ]);
 
-    articles = await prisma.article.findMany({
-      where: { isVisible: true },
-      select: { title: true, slug: true },
-      orderBy: { createdAt: "desc" }
-    });
-  } catch (error) {
-    console.warn("Failed to fetch homepage data (likely during build):", error);
-  }
+  const categories = categoriesData.map((cat: any) => ({
+    id: cat.id,
+    name: cat.name,
+    products: cat.products.map((p: any) => ({
+      id: p.id,
+      name: p.name,
+      description: p.description,
+      price: p.price.toString(),
+      stock: p._count.licenses,
+    })),
+  }));
 
-      const categories = categoriesData.map(cat => ({
-      id: cat.id,
-      name: cat.name,
-      products: cat.products.map((p: any) => ({
-        id: p.id,
-        name: p.name,
-        description: p.description,
-        price: p.price.toString(),
-        stock: p._count.licenses
-      }))
-    }));
   return (
     <main className="min-h-screen bg-background dark text-foreground selection:bg-primary selection:text-primary-foreground flex flex-col">
       <Navbar />
-      
+
       {/* Dynamic Announcement (Bar + Popup) */}
       <Announcement content={announcement?.value} />
 
@@ -71,7 +84,7 @@ export default async function Home() {
       <section className="container mx-auto max-w-6xl px-4 pb-12 flex-1">
         <StoreFront categories={categories} />
       </section>
-      
+
       {/* Info Section */}
       <section className="py-12 text-center bg-muted/20">
         <div className="container px-4">
